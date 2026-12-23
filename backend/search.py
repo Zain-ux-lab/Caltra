@@ -19,7 +19,9 @@ def tokens(text):
     text=re.sub(r'\bfat[ -]?free\b','fat free',text)
     text=re.sub(r'\btortillas?\b(?!\s+chips\b)','wrap',text)
     words=re.findall(r'[a-z0-9]+',text)
-    aliases={'eggs':'egg','tomatoes':'tomato','potatoes':'potato','yoghurt':'yogurt','yoghurts':'yogurt','yogurts':'yogurt','wraps':'wrap','carrots':'carrot','cucumbers':'cucumber','avocados':'avocado','kiwis':'kiwi','blueberries':'blueberry','raspberries':'raspberry','tinned':'canned'}
+    aliases={'eggs':'egg','tomatoes':'tomato','potatoes':'potato','yoghurt':'yogurt','yoghurts':'yogurt','yogurts':'yogurt','wraps':'wrap','carrots':'carrot','cucumbers':'cucumber','avocados':'avocado','kiwis':'kiwi','blueberries':'blueberry','raspberries':'raspberry','tinned':'canned',
+        # CoFID lists these as plurals ('Bananas, flesh only'), so a typed singular only found dishes containing them.
+        'almonds':'almond','apples':'apple','bananas':'banana','blackberries':'blackberry','cherries':'cherry','figs':'fig','grapes':'grape','hazelnuts':'hazelnut','leeks':'leek','lemons':'lemon','lentils':'lentil','limes':'lime','mangoes':'mango','mushrooms':'mushroom','noodles':'noodle','olives':'olive','onions':'onion','oranges':'orange','peaches':'peach','peanuts':'peanut','peas':'pea','prawns':'prawn','prunes':'prune','sausages':'sausage','strawberries':'strawberry','walnuts':'walnut'}
     return [aliases.get(word,word) for word in words]
 
 
