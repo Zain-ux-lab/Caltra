@@ -1,5 +1,6 @@
 from backend import vision
-from backend.micronutrients import fill_missing, generic_name
+import pytest
+from backend.micronutrients import NO_MATCH, fill_missing, generic_name, missing_keys
 from backend.nutrition import nutrient_coverage
 
 YOGURT={'id':'cofid-yogurt','name':'Yogurt, Greek style, plain','source':'UK CoFID 2021','nutrients':{'calories':115,'protein':6,'carbs':2,'fat':9,'calcium':126,'vitaminB12':0.2,'iron':None}}
@@ -12,6 +13,23 @@ def product(**extra):
 
 def test_generic_name_drops_brand_and_pack():
     assert generic_name(product())=='greek yogurt'
+
+
+@pytest.mark.parametrize('name,generic',[('Butter portion','butter'),('Strawberry jam portion','strawberry jam'),('Butter and syrup individual portions','butter and syrup'),('Portion','portion')])
+def test_generic_name_ignores_portion_words(name,generic):
+    assert generic_name({'name':name})==generic
+
+
+def test_rejection_by_an_older_matcher_is_retried_once(monkeypatch):
+    calls=[]
+    def reject(entries):
+        calls.append(entries)
+        return {}
+    monkeypatch.setattr(vision,'select_generic_references',reject)
+    food=product(micronutrientEstimate={'fromId':None,'from':None,'keys':[]})  # saved before rejections were versioned
+    decisions=fill_missing([food],COFID,{'off:1':None})
+    assert decisions=={'off:1':NO_MATCH} and missing_keys(food)==[]
+    assert fill_missing([food,product()],COFID,decisions)=={} and len(calls)==1
 
 
 def test_picked_reference_fills_only_missing_values_and_is_labelled(monkeypatch):
@@ -34,7 +52,7 @@ def test_picked_reference_fills_only_missing_values_and_is_labelled(monkeypatch)
 def test_earlier_decisions_are_reused_without_asking(monkeypatch):
     monkeypatch.setattr(vision,'select_generic_references',lambda entries:(_ for _ in ()).throw(AssertionError('asked again')))
     rejected,picked=product(),product(id='off:2')
-    assert fill_missing([rejected,picked],COFID,{'off:1':None,'off:2':'cofid-yogurt'})=={}
+    assert fill_missing([rejected,picked],COFID,{'off:1':NO_MATCH,'off:2':'cofid-yogurt'})=={}
     assert rejected['micronutrientEstimate']['keys']==[] and rejected['nutrients'].get('vitaminB12') is None
     assert picked['nutrients']['vitaminB12']==0.2
 
@@ -134,3 +152,11 @@ def test_shortlist_falls_back_to_word_pairs_and_skips_loose_fragments():
     assert 'Bread, white, average' in names
     assert not any('Chicken' in name for name in names)  # 'slices' alone shouldn't pull in meat
     assert shortlist(cofid,'zzz qqq')==[]
+
+
+@pytest.mark.parametrize('word,plain',[('banana','Bananas, flesh only'),('strawberry','Strawberries, raw'),('walnut','Walnuts, kernel only')])
+def test_singular_names_find_the_plain_food_first(word,plain):
+    import json,pathlib
+    from backend.micronutrients import shortlist
+    cofid=json.loads((pathlib.Path(__file__).parent.parent/'data'/'cofid-normalized.json').read_text())
+    assert plain in [food['name'] for food in shortlist(cofid,word)][:3]
