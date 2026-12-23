@@ -1,3 +1,4 @@
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from backend.main import create_app
@@ -18,6 +19,35 @@ def test_brand_and_pack_are_preserved_but_not_called_verified():
 @pytest.mark.parametrize('change',[{'quantity':'250 ml'},{'brands':[]},{'countries_tags':['en:france']},{'nutriments':{'energy-kcal_100g':438,'proteins_100g':3.8,'carbohydrates_100g':9.9,'fat_100g':5.1}}])
 def test_wrong_market_unknown_brand_liquid_and_bad_energy_are_not_accepted(change):
  assert uk_products.normalize_product({**product(),**change}) is None
+
+
+def test_renamed_search_fields_and_brand_tags_are_read():
+ # Shape returned by search.openfoodfacts.org since late 2026; the barcode API keeps the *_tags names.
+ raw=product();raw.pop('countries_tags')
+ raw.update(countries=['en:france','en:united-kingdom'],labels=['en:high-proteins'],brands=['xx:Tilda','xx:tilda'])
+ f=uk_products.normalize_product(raw)
+ assert f['brand']=='Tilda' and f['aliases']==['high protein']
+ assert uk_products.normalize_product({**raw,'countries':['en:france']}) is None
+
+
+@pytest.mark.parametrize('tag,name',[('Tilda','Tilda'),('xx:Coca-Cola','Coca-Cola'),('xx:rowan-hill','Rowan Hill'),('xx:sainsbury-s','Sainsburys'),('xx:m-s','M S')])
+def test_brand_tags_become_searchable_names(tag,name):
+ assert uk_products.brand_name(tag)==name
+
+
+def test_search_matches_brand_or_name():
+ assert uk_products.search_term('sainsburys')=='(sainsburys OR brands:*sainsbury* OR brands:*Sainsbury*)'
+ assert uk_products.search_term('m')=='m'
+
+
+@pytest.mark.parametrize('status,rejected',[(400,True),(429,False),(503,False)])
+def test_rejected_search_is_not_reported_as_an_outage(monkeypatch,status,rejected):
+ uk_products._cache.clear();uk_products._calls.clear()
+ monkeypatch.setattr(uk_products.httpx,'get',lambda url,**k:httpx.Response(status,request=httpx.Request('GET',url)))
+ result=uk_products.search_product_page('yogurt')
+ uk_products._cache.clear();uk_products._calls.clear()
+ assert ('rejected' in result['warning'])==rejected and ('unavailable' in result['warning'])!=rejected
+ assert result['hasMore']!=rejected
 
 
 def test_uk_search_returns_named_product_and_source_validates_on_save(tmp_path,monkeypatch):
