@@ -71,7 +71,7 @@ def test_search_limits_to_uk_before_pagination_and_returns_more_than_40(monkeypa
         return Response()
     monkeypatch.setattr(uk_products.httpx,'get',get)
     result=uk_products.search_product_page('yogurt',2)
-    assert 'countries_tags:"en:united-kingdom"' in calls[0]['q']
+    assert 'countries:"en:united-kingdom"' in calls[0]['q']
     assert calls[0]['page']==2 and calls[0]['page_size']==100
     assert len(result['foods'])==70 and result['hasMore'] and result['page']==2
 

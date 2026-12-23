@@ -1,5 +1,5 @@
 """UK-market branded labels from Open Food Facts; community data, not verified labels."""
-import math,re,time,threading
+import logging,math,re,time,threading
 from collections import deque
 from datetime import datetime,timezone
 import httpx
@@ -8,10 +8,18 @@ from .search import search_foods
 _cache={};_calls=deque();_lock=threading.Lock()
 
 
+def brand_name(tag):
+    """Turn a search tag into a brand people type: 'xx:Tesco' -> 'Tesco', 'xx:sainsbury-s' -> 'Sainsburys'."""
+    name=re.sub(r'^[a-z]{2}:','',str(tag))
+    if name!=name.lower():return name  # already spelled as on the pack
+    return re.sub(r'(?<=\w{3})-s\b','s',name).replace('-',' ').title()
+
+
 def normalize_product(product):
-    if 'en:united-kingdom' not in (product.get('countries_tags') or []):return None
+    # The barcode API still sends *_tags; the search API renamed them to countries and labels.
+    if 'en:united-kingdom' not in (product.get('countries_tags') or product.get('countries') or []):return None
     brand=product.get('brands') or ''
-    if isinstance(brand,list):brand=', '.join(str(x) for x in brand)
+    if isinstance(brand,list):brand=', '.join(dict.fromkeys(brand_name(x) for x in brand))
     name=product.get('product_name') or ''
     code=str(product.get('code') or '')
     quantity=product.get('quantity') or ''
@@ -38,7 +46,7 @@ def normalize_product(product):
         v=n.get(off_key+'_100g');values[key]=v if isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and 0<=v<=100 else None
     portions=[{'label':'1 pack','grams':grams,'unit':basis}] if grams else []
     if counted and grams:portions.append({'label':'1 '+counted[2].lower().rstrip('s'),'grams':grams/int(counted[1]),'unit':basis})
-    aliases=['high protein'] if 'en:high-proteins' in (product.get('labels_tags') or []) else []
+    aliases=['high protein'] if 'en:high-proteins' in (product.get('labels_tags') or product.get('labels') or []) else []
     return {'id':'off:'+code,'name':f'{brand} · {name}'+(f' ({quantity})' if quantity else ''),'brand':brand,'barcode':code,**({('packGrams' if basis=='g' else 'packMl'):grams} if grams else {}),'nutritionBasis':basis,'retailer':product.get('stores') or '', 'market':'UK','source':'Open Food Facts — UK products','dataType':'Community product label; as sold, confirm preparation','url':'https://world.openfoodfacts.org/product/'+code,'retrievedAt':datetime.now(timezone.utc).isoformat(),'nutrients':values,'portions':portions,'aliases':aliases,'sourceWarning':'Community record: check brand, pack size, nutrition basis and current label; this is not a confirmed photo match.','lastModified':product.get('last_modified_t')}
 
 def lookup_barcode(barcode):
@@ -57,6 +65,14 @@ def search_products(query):
     return result['foods'],result['warning']
 
 
+def search_term(word):
+    """Match a word in the product name or the brand; plain search text no longer covers brands."""
+    if len(word)<3:return word
+    # Brand tags are case-sensitive, and an apostrophe becomes a hyphen (sainsbury-s), so drop a final s.
+    stem=word[:-1] if len(word)>4 and word.endswith('s') else word
+    return f'({word} OR brands:*{stem}* OR brands:*{stem.title()}*)'
+
+
 def search_product_page(query,page=1):
     words=re.findall(r'[a-z0-9]+',query.lower().replace("'",'').replace('’',''))[:16]
     key=(' '.join(words),page)
@@ -70,7 +86,7 @@ def search_product_page(query,page=1):
         _calls.append(now)
         try:
             # Country filtering happens upstream, before the worldwide results are paginated.
-            response=httpx.get('https://search.openfoodfacts.org/search',params={'q':key[0]+' countries_tags:"en:united-kingdom"','page_size':100,'page':page},headers={'User-Agent':'Caltra-local-prototype/0.1 (UK nutrition lookup)'},timeout=20)
+            response=httpx.get('https://search.openfoodfacts.org/search',params={'q':' '.join(map(search_term,words))+' countries:"en:united-kingdom"','page_size':100,'page':page},headers={'User-Agent':'Caltra-local-prototype/0.1 (UK nutrition lookup)'},timeout=20)
             response.raise_for_status()
             data=response.json();hits=data.get('hits',[])
             products=[f for p in hits if (f:=normalize_product(p))]
@@ -79,8 +95,12 @@ def search_product_page(query,page=1):
             more=page<data.get('page_count',page) or (len(hits)==100 and 'page_count' not in data)
             warning='UK branded results are community label records. Confirm the exact product, pack size and raw/cooked state.' if products else 'No complete UK product matched on this page. Try more results, a barcode or the current label.'
             value=(now,3600,{'foods':products,'warning':warning,'hasMore':more,'page':page})
-        except (httpx.HTTPError,ValueError,TypeError):
-            value=(now,30,{**empty,'warning':'UK product lookup is unavailable. Showing cached foods; no exact UK match is confirmed.','hasMore':True})
+        except (httpx.HTTPError,ValueError,TypeError) as error:
+            status=error.response.status_code if isinstance(error,httpx.HTTPStatusError) else None
+            logging.getLogger(__name__).warning('Product search failed: %s',status or type(error).__name__)
+            # A 4xx means the request itself is wrong, so retrying can't help; 408 and 429 are temporary.
+            rejected=status is not None and 400<=status<500 and status not in {408,429}
+            value=(now,30,{**empty,'warning':f'UK product lookup rejected this search (error {status}), so Caltra may need updating. Showing cached foods; no exact UK match is confirmed.','hasMore':False} if rejected else {**empty,'warning':'UK product lookup is unavailable. Showing cached foods; no exact UK match is confirmed.','hasMore':True})
         if len(_cache)>=64:_cache.pop(next(iter(_cache)))
         _cache[key]=value
         return value[2]
